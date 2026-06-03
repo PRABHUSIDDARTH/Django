@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Air Draw</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap');
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#060610;--panel:rgba(10,10,30,0.88);
+  --border:rgba(120,100,255,0.25);--accent:#7b5cff;
+  --text:#d0ccff;--glow:0 0 20px rgba(123,92,255,0.5);
+}
+body{background:var(--bg);overflow:hidden;font-family:'Space Mono',monospace;color:var(--text);height:100vh;width:100vw}
+
+#draw-canvas{position:fixed;inset:0;width:100vw;height:100vh;z-index:1;cursor:none}
+#labels-layer{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:5}
+
+.text-label{
+  position:absolute;font-family:'Space Mono',monospace;font-weight:700;font-size:40px;
+  color:#00ffff;text-shadow:0 0 8px #00ffff,0 0 24px #00ffff,0 0 48px rgba(0,255,255,0.4);
+  pointer-events:none;user-select:none;white-space:nowrap;
+  transform:translate(-50%,-50%);letter-spacing:3px;transition:text-shadow 0.12s,filter 0.12s;
+}
+.text-label.grabbed{
+  text-shadow:0 0 14px #fff,0 0 32px #00ffff,0 0 60px rgba(0,255,255,0.8);
+  filter:brightness(1.4);
+}
+
+#webcam{
+  position:fixed;bottom:20px;right:20px;width:200px;height:150px;border-radius:12px;
+  border:1px solid var(--border);transform:scaleX(-1);z-index:20;object-fit:cover;
+  opacity:0.85;box-shadow:var(--glow);
+}
+
+.bar{
+  position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:30;
+  display:flex;align-items:center;gap:16px;padding:10px 22px;
+  background:var(--panel);border:1px solid var(--border);border-radius:50px;
+  backdrop-filter:blur(16px);box-shadow:var(--glow);
+}
+#status{
+  font-size:11px;font-weight:700;letter-spacing:2px;text-transform:uppercase;
+  padding:4px 14px;border-radius:20px;background:#222040;border:1px solid var(--border);
+  color:var(--text);min-width:150px;text-align:center;transition:background 0.2s,color 0.2s,border-color 0.2s;
+}
+#status.draw     {background:#0d2b0d;color:#4fffb0;border-color:#4fffb0}
+#status.erase    {background:#2b0d0d;color:#ff5555;border-color:#ff5555}
+#status.pause    {background:#1a1a2e;color:#888;border-color:#444}
+#status.pinch    {background:#1a0d2e;color:#c77dff;border-color:#c77dff}
+#status.recognize{background:#1a1500;color:#ffd700;border-color:#ffd700}
+
+.sep{width:1px;height:24px;background:var(--border)}
+.colors{display:flex;gap:8px;align-items:center}
+.swatch{width:24px;height:24px;border-radius:50%;cursor:pointer;border:2px solid transparent;transition:transform .15s,border-color .15s;flex-shrink:0}
+.swatch:hover{transform:scale(1.2)}
+.swatch.active{border-color:white;transform:scale(1.25)}
+.color-wrap{position:relative;width:24px;height:24px}
+.color-wrap input[type=color]{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+.color-wrap .swatch-custom{width:24px;height:24px;border-radius:50%;border:2px dashed #888;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);pointer-events:none}
+.thick-wrap{display:flex;align-items:center;gap:8px}
+.thick-label{font-size:10px;letter-spacing:1px;color:#777;text-transform:uppercase}
+input[type=range]{-webkit-appearance:none;width:80px;height:4px;background:rgba(123,92,255,0.3);border-radius:2px;outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--accent);cursor:pointer;box-shadow:0 0 8px var(--accent)}
+.btn{font-family:'Space Mono',monospace;font-size:10px;letter-spacing:1px;text-transform:uppercase;padding:5px 12px;background:transparent;border:1px solid var(--border);color:#888;border-radius:20px;cursor:pointer;transition:all .2s;white-space:nowrap}
+.btn:hover{border-color:var(--accent);color:var(--text);box-shadow:0 0 10px rgba(123,92,255,0.3)}
+.btn.danger:hover{border-color:#ff5555;color:#ff5555;box-shadow:0 0 10px rgba(255,85,85,0.3)}
+
+#cursor{position:fixed;width:16px;height:16px;border-radius:50%;border:2px solid white;pointer-events:none;z-index:50;transform:translate(-50%,-50%);opacity:0;transition:opacity .2s,width .12s,height .12s;mix-blend-mode:difference}
+#cursor.pinching{background:rgba(199,125,255,0.4);border-color:#c77dff;width:24px;height:24px}
+
+#toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:var(--panel);border:1px solid var(--border);border-radius:30px;padding:8px 20px;font-size:12px;letter-spacing:1px;z-index:40;opacity:0;transition:opacity .3s;pointer-events:none;box-shadow:var(--glow)}
+
+.guide{position:fixed;bottom:20px;left:20px;z-index:20;display:flex;flex-direction:column;gap:5px;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px 16px;font-size:11px;color:#666;line-height:1.7}
+.guide span{display:flex;align-items:center;gap:8px}
+.guide .icon{font-size:15px;width:20px;text-align:center}
+.guide .key{color:var(--text)}
+.guide .desc{color:#666}
+
+/* ── Recognize overlay ── */
+#rec-overlay{
+  position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
+  background:rgba(6,6,16,0.65);backdrop-filter:blur(6px);
+  opacity:0;pointer-events:none;transition:opacity .25s;
+}
+#rec-overlay.show{opacity:1;pointer-events:all}
+.rec-box{
+  background:var(--panel);border:1px solid #ffd700;border-radius:20px;
+  padding:28px 36px;text-align:center;box-shadow:0 0 40px rgba(255,215,0,0.25);
+  display:flex;flex-direction:column;gap:14px;align-items:center;min-width:360px;
+}
+.rec-box h2{font-size:13px;letter-spacing:3px;color:#ffd700;text-transform:uppercase}
+.rec-box p{font-size:11px;color:#666}
+.rec-canvas-wrap{border:1px solid #222;border-radius:10px;overflow:hidden;background:#000}
+#rec-preview{display:block}
+.rec-result{font-size:34px;font-weight:700;color:#00ffff;letter-spacing:4px;text-shadow:0 0 12px #00ffff;min-height:50px;line-height:1.2}
+#rec-edit{
+  font-family:'Space Mono',monospace;font-size:20px;background:#0d0d1a;
+  border:1px solid #333;border-radius:8px;padding:6px 14px;
+  color:#00ffff;outline:none;text-align:center;width:100%;letter-spacing:3px;
+  transition:border-color .2s;
+}
+#rec-edit:focus{border-color:var(--accent)}
+.rec-actions{display:flex;gap:10px}
+.rec-btn{font-family:'Space Mono',monospace;font-size:11px;letter-spacing:1px;text-transform:uppercase;padding:7px 18px;border-radius:20px;cursor:pointer;transition:all .2s;border:1px solid}
+.rec-btn.confirm{background:#0d2b0d;color:#4fffb0;border-color:#4fffb0}
+.rec-btn.confirm:hover{background:#4fffb0;color:#000}
+.rec-btn.discard{background:transparent;color:#888;border-color:#444}
+.rec-btn.discard:hover{border-color:#ff5555;color:#ff5555}
+.rec-btn.retry{background:transparent;color:#888;border-color:#444}
+.rec-btn.retry:hover{border-color:#ffd700;color:#ffd700}
+</style>
+</head>
+<body>
+
+<canvas id="draw-canvas"></canvas>
+<div id="labels-layer"></div>
+<video id="webcam" autoplay playsinline muted></video>
+<div id="cursor"></div>
+<div id="toast"></div>
+
+<!-- Recognize overlay -->
+<div id="rec-overlay">
+  <div class="rec-box">
+    <h2>✌️ Convert to Text</h2>
+    <p>Your air-drawn strokes, recognized as text</p>
+    <div class="rec-canvas-wrap">
+      <canvas id="rec-preview" width="320" height="140"></canvas>
+    </div>
+    <div class="rec-result" id="rec-result">…</div>
+    <p style="color:#555;font-size:10px;margin-bottom:-4px">Edit if needed, then place</p>
+    <input id="rec-edit" type="text" placeholder="edit text here…">
+    <div class="rec-actions">
+      <button class="rec-btn confirm" id="rec-confirm">✓ Place Text</button>
+      <button class="rec-btn retry"   id="rec-retry">↺ Retry</button>
+      <button class="rec-btn discard" id="rec-discard">✕ Discard</button>
+    </div>
+  </div>
+</div>
+
+<!-- TOP BAR -->
+<div class="bar">
+  <div id="status">Starting…</div>
+  <div class="sep"></div>
+  <div class="colors" id="color-list">
+    <div class="swatch active" style="background:#00ffff" data-color="#00ffff"></div>
+    <div class="swatch"        style="background:#ff2d78" data-color="#ff2d78"></div>
+    <div class="swatch"        style="background:#39ff14" data-color="#39ff14"></div>
+    <div class="swatch"        style="background:#ffd700" data-color="#ffd700"></div>
+    <div class="swatch"        style="background:#ffffff" data-color="#ffffff"></div>
+    <div class="color-wrap">
+      <div class="swatch-custom"></div>
+      <input type="color" id="custom-color" value="#00ffff">
+    </div>
+  </div>
+  <div class="sep"></div>
+  <div class="thick-wrap">
+    <span class="thick-label">Size</span>
+    <input type="range" id="thickness" min="2" max="28" value="10">
+  </div>
+  <div class="sep"></div>
+  <button class="btn danger" id="btn-clear">Clear</button>
+</div>
+
+<!-- GUIDE -->
+<div class="guide">
+  <span><span class="icon">☝️</span><span class="key">Index up</span><span class="desc">→ draw</span></span>
+  <span><span class="icon">✌️</span><span class="key">Peace sign (hold)</span><span class="desc">→ recognize text</span></span>
+  <span><span class="icon">🤏</span><span class="key">Pinch</span><span class="desc">→ drag text labels</span></span>
+  <span><span class="icon">✋</span><span class="key">Open palm</span><span class="desc">→ erase drawing</span></span>
+  <span><span class="icon">✊</span><span class="key">Closed fist</span><span class="desc">→ pause</span></span>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+// ══════ DOM ══════
+const canvas      = document.getElementById('draw-canvas');
+const ctx         = canvas.getContext('2d');
+const video       = document.getElementById('webcam');
+const statusEl    = document.getElementById('status');
+const cursorEl    = document.getElementById('cursor');
+const thickEl     = document.getElementById('thickness');
+const labelsLayer = document.getElementById('labels-layer');
+const toastEl     = document.getElementById('toast');
+const recOverlay  = document.getElementById('rec-overlay');
+const recPreview  = document.getElementById('rec-preview');
+const recResult   = document.getElementById('rec-result');
+const recEdit     = document.getElementById('rec-edit');
+const recConfirm  = document.getElementById('rec-confirm');
+const recRetry    = document.getElementById('rec-retry');
+const recDiscard  = document.getElementById('rec-discard');
+
+// ══════ State ══════
+let activeColor   = '#00ffff';
+let lastPoint     = null;
+let gesture       = 'none';
+
+let pinchActive   = false;
+let grabbedLabel  = null;
+let grabOffset    = {x:0, y:0};
+
+let peaceLock     = false;
+let peaceTimer    = null;
+let recognizing   = false;
+
+// Stroke recording for OCR
+let currentStrokes = [];
+let activeStroke   = null;
+let drawBounds     = {minX:Infinity, minY:Infinity, maxX:-Infinity, maxY:-Infinity};
+let recognizeCenter= {x:0, y:0};
+
+// ══════ Canvas resize ══════
+function resizeCanvas() {
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  canvas.width  = window.innerWidth;
+  canvas.height = window.innerHeight;
+  ctx.putImageData(imgData, 0, 0);
+}
+window.addEventListener('resize', resizeCanvas);
+canvas.width  = window.innerWidth;
+canvas.height = window.innerHeight;
+
+// ══════ Toast ══════
+let toastTimeout;
+function toast(msg, dur=2400) {
+  toastEl.textContent = msg;
+  toastEl.style.opacity = '1';
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => { toastEl.style.opacity = '0'; }, dur);
+}
+
+// ══════ Color ══════
+document.getElementById('color-list').addEventListener('click', e => {
+  const sw = e.target.closest('.swatch[data-color]');
+  if (!sw) return;
+  document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+  sw.classList.add('active');
+  activeColor = sw.dataset.color;
+});
+document.getElementById('custom-color').addEventListener('input', e => {
+  activeColor = e.target.value;
+  document.querySelectorAll('.swatch').forEach(s => s.classList.remove('active'));
+});
+
+// ══════ Clear ══════
+document.getElementById('btn-clear').addEventListener('click', clearDrawing);
+function clearDrawing() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  lastPoint = null;
+  currentStrokes = [];
+  activeStroke = null;
+  drawBounds = {minX:Infinity, minY:Infinity, maxX:-Infinity, maxY:-Infinity};
+}
+
+// ══════ Neon draw ══════
+function drawNeon(x1, y1, x2, y2) {
+  const size = Number(thickEl.value);
+  const col  = activeColor;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2);
+  ctx.strokeStyle=col; ctx.lineWidth=size+10; ctx.shadowBlur=28; ctx.shadowColor=col; ctx.globalAlpha=0.3;
+  ctx.stroke();
+
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2);
+  ctx.strokeStyle=col; ctx.lineWidth=size; ctx.shadowBlur=14; ctx.shadowColor=col; ctx.globalAlpha=1;
+  ctx.stroke();
+
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2);
+  ctx.strokeStyle='rgba(255,255,255,0.75)'; ctx.lineWidth=Math.max(1,size*0.22);
+  ctx.shadowBlur=0; ctx.globalAlpha=0.85;
+  ctx.stroke();
+
+  ctx.globalAlpha=1; ctx.shadowBlur=0;
+
+  const pad = size + 12;
+  drawBounds.minX = Math.min(drawBounds.minX, Math.min(x1,x2)-pad);
+  drawBounds.minY = Math.min(drawBounds.minY, Math.min(y1,y2)-pad);
+  drawBounds.maxX = Math.max(drawBounds.maxX, Math.max(x1,x2)+pad);
+  drawBounds.maxY = Math.max(drawBounds.maxY, Math.max(y1,y2)+pad);
+}
+
+// ══════ Gesture detection ══════
+function detectGesture(lm) {
+  const thumbTip  = lm[4];
+  const indexTip  = lm[8];
+  const middleTip = lm[12];
+  const ringTip   = lm[16];
+  const pinkyTip  = lm[20];
+
+  const indexUp  = indexTip.y  < lm[6].y;
+  const middleUp = middleTip.y < lm[10].y;
+  const ringUp   = ringTip.y   < lm[14].y;
+  const pinkyUp  = pinkyTip.y  < lm[18].y;
+  const upCount  = [indexUp, middleUp, ringUp, pinkyUp].filter(Boolean).length;
+
+  const pinchDist = Math.hypot(thumbTip.x - indexTip.x, thumbTip.y - indexTip.y);
+  const isPinch   = pinchDist < 0.06 && !middleUp && !ringUp && !pinkyUp;
+
+  if (isPinch)                                    return 'pinch';
+  if (upCount >= 3)                               return 'erase';
+  if (upCount === 0)                              return 'pause';
+  if (indexUp && middleUp && !ringUp && !pinkyUp) return 'peace';
+  if (indexUp && !middleUp)                       return 'draw';
+  return 'pause';
+}
+
+// ══════ Label hit test ══════
+function getLabelAt(px, py) {
+  const labels = labelsLayer.querySelectorAll('.text-label');
+  for (const lbl of labels) {
+    const cx = parseFloat(lbl.style.left);
+    const cy = parseFloat(lbl.style.top);
+    const hw = (lbl.offsetWidth  || 120) / 2 + 30;
+    const hh = (lbl.offsetHeight || 50)  / 2 + 20;
+    if (Math.abs(px - cx) < hw && Math.abs(py - cy) < hh) return lbl;
+  }
+  return null;
+}
+
+// ══════ Recognize strokes ══════
+async function triggerRecognize() {
+  if (recognizing) return;
+  if (drawBounds.minX === Infinity) { toast('✏️ Draw something first!'); peaceLock = false; return; }
+
+  recognizing = true;
+  setStatus('recognize');
+
+  const bW = Math.max(1, drawBounds.maxX - drawBounds.minX);
+  const bH = Math.max(1, drawBounds.maxY - drawBounds.minY);
+  recognizeCenter = {
+    x: (drawBounds.minX + drawBounds.maxX) / 2,
+    y: (drawBounds.minY + drawBounds.maxY) / 2,
+  };
+
+  // Render strokes as white-on-black into preview canvas for OCR
+  const PW = 320, PH = 140;
+  recPreview.width = PW; recPreview.height = PH;
+  const pCtx = recPreview.getContext('2d');
+  pCtx.fillStyle = '#000';
+  pCtx.fillRect(0, 0, PW, PH);
+
+  const scale = Math.min(PW / bW, PH / bH) * 0.85;
+  const offX  = (PW - bW * scale) / 2 - drawBounds.minX * scale;
+  const offY  = (PH - bH * scale) / 2 - drawBounds.minY * scale;
+
+  pCtx.save();
+  pCtx.translate(offX, offY);
+  pCtx.scale(scale, scale);
+  pCtx.strokeStyle = '#ffffff';
+  pCtx.lineWidth   = Number(thickEl.value) * 1.6;
+  pCtx.lineCap = 'round'; pCtx.lineJoin = 'round';
+  for (const stroke of currentStrokes) {
+    if (stroke.length < 2) continue;
+    pCtx.beginPath();
+    pCtx.moveTo(stroke[0].x, stroke[0].y);
+    for (let i = 1; i < stroke.length; i++) pCtx.lineTo(stroke[i].x, stroke[i].y);
+    pCtx.stroke();
+  }
+  pCtx.restore();
+
+  recResult.textContent = '⏳ recognizing…';
+  recEdit.value = '';
+  recOverlay.classList.add('show');
+  await runOCR();
+}
+
+async function runOCR() {
+  try {
+    const result = await Tesseract.recognize(recPreview, 'eng', {
+      tessedit_pageseg_mode: '7',
+      tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!?.,- ',
+    });
+    let word = result.data.text.trim().replace(/\s+/g, ' ');
+    if (!word) word = '?';
+    recResult.textContent = word;
+    recEdit.value = word;
+  } catch(e) {
+    recResult.textContent = '?';
+    recEdit.value = '?';
+    console.error(e);
+  }
+}
+
+function placeTextLabel(text, cx, cy) {
+  if (!text || !text.trim()) return;
+  const lbl = document.createElement('div');
+  lbl.className = 'text-label';
+  lbl.textContent = text.trim().toUpperCase();
+  lbl.style.left = cx + 'px';
+  lbl.style.top  = cy + 'px';
+  lbl.style.color = activeColor;
+  lbl.style.textShadow = `0 0 8px ${activeColor},0 0 24px ${activeColor},0 0 48px ${activeColor}55`;
+  labelsLayer.appendChild(lbl);
+  toast(`"${lbl.textContent}" placed — pinch to drag it`);
+}
+
+recConfirm.addEventListener('click', () => {
+  const word = recEdit.value.trim() || recResult.textContent.trim();
+  recOverlay.classList.remove('show');
+  placeTextLabel(word, recognizeCenter.x, recognizeCenter.y);
+  clearDrawing();
+  recognizing = false;
+  peaceLock = false;
+  setStatus('none');
+});
+recDiscard.addEventListener('click', () => {
+  recOverlay.classList.remove('show');
+  recognizing = false;
+  peaceLock = false;
+  setStatus('none');
+});
+recRetry.addEventListener('click', async () => {
+  recResult.textContent = '⏳ recognizing…';
+  recEdit.value = '';
+  await runOCR();
+});
+
+// ══════ Main MediaPipe handler ══════
+function onResults(results) {
+  if (recognizing && recOverlay.classList.contains('show')) return;
+
+  const lmList = results.multiHandLandmarks;
+  if (!lmList || lmList.length === 0) {
+    setStatus('none');
+    lastPoint = null;
+    if (pinchActive) { pinchActive = false; releaseGrab(); }
+    cursorEl.style.opacity = '0';
+    return;
+  }
+
+  const lm = lmList[0];
+  const g  = detectGesture(lm);
+
+  // Index tip (mirrored) for cursor + drawing
+  const sx = (1 - lm[8].x) * canvas.width;
+  const sy = lm[8].y * canvas.height;
+
+  // Midpoint between thumb & index for pinch anchor
+  const px = (1 - (lm[4].x + lm[8].x) / 2) * canvas.width;
+  const py = ((lm[4].y + lm[8].y) / 2) * canvas.height;
+
+  cursorEl.style.opacity = '1';
+  cursorEl.style.left = sx + 'px';
+  cursorEl.style.top  = sy + 'px';
+
+  // — ERASE —
+  if (g === 'erase') {
+    setStatus('erase'); lastPoint = null;
+    pinchActive = false; releaseGrab();
+    clearDrawing(); peaceLock = false;
+    return;
+  }
+
+  // — PAUSE —
+  if (g === 'pause') {
+    setStatus('pause'); lastPoint = null;
+    if (pinchActive) { pinchActive = false; releaseGrab(); }
+    if (activeStroke && activeStroke.length > 0) activeStroke = null;
+    peaceLock = false;
+    return;
+  }
+
+  // — PEACE → RECOGNIZE —
+  if (g === 'peace') {
+    setStatus('recognize');
+    lastPoint = null;
+    if (activeStroke) { activeStroke = null; }
+    if (!peaceLock) {
+      peaceLock = true;
+      peaceTimer = setTimeout(() => { triggerRecognize(); }, 700);
+    }
+    return;
+  }
+
+  // Reset peace lock when gesture changes
+  if (peaceLock) {
+    peaceLock = false;
+    clearTimeout(peaceTimer);
+  }
+
+  // — PINCH → DRAG —
+  if (g === 'pinch') {
+    cursorEl.classList.add('pinching');
+    setStatus('pinch');
+    lastPoint = null;
+    if (activeStroke) { activeStroke = null; }
+
+    if (!pinchActive) {
+      pinchActive = true;
+      const hit = getLabelAt(px, py);
+      if (hit) {
+        grabbedLabel = hit;
+        grabbedLabel.classList.add('grabbed');
+        grabOffset = { x: px - parseFloat(hit.style.left), y: py - parseFloat(hit.style.top) };
+      }
+    } else if (grabbedLabel) {
+      grabbedLabel.style.left = (px - grabOffset.x) + 'px';
+      grabbedLabel.style.top  = (py - grabOffset.y) + 'px';
+    }
+    return;
+  }
+
+  // Pinch released
+  cursorEl.classList.remove('pinching');
+  if (pinchActive) { pinchActive = false; releaseGrab(); }
+
+  // — DRAW —
+  if (g === 'draw') {
+    setStatus('draw');
+    if (lastPoint) {
+      drawNeon(lastPoint.x, lastPoint.y, sx, sy);
+      if (activeStroke) activeStroke.push({x:sx, y:sy});
+    } else {
+      // New stroke
+      activeStroke = [{x:sx, y:sy}];
+      currentStrokes.push(activeStroke);
+    }
+    lastPoint = {x:sx, y:sy};
+  }
+}
+
+function releaseGrab() {
+  if (grabbedLabel) { grabbedLabel.classList.remove('grabbed'); grabbedLabel = null; }
+}
+
+// ══════ Status ══════
+const statusMap = {
+  draw:      ['DRAWING',     'draw'],
+  erase:     ['ERASING',     'erase'],
+  pause:     ['PAUSED',      'pause'],
+  pinch:     ['PINCH DRAG',  'pinch'],
+  recognize: ['RECOGNIZE ✌️','recognize'],
+  none:      ['NO HAND',     'pause'],
+};
+function setStatus(key) {
+  if (gesture === key) return;
+  gesture = key;
+  const [text, cls] = statusMap[key] || statusMap.none;
+  statusEl.textContent = text;
+  statusEl.className = cls;
+}
+
+// ══════ MediaPipe init ══════
+const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+hands.setOptions({ maxNumHands:1, modelComplexity:1, minDetectionConfidence:0.75, minTrackingConfidence:0.75 });
+hands.onResults(onResults);
+
+const cam = new Camera(video, {
+  onFrame: async () => { await hands.send({ image: video }); },
+  width: 640, height: 480,
+});
+cam.start().catch(err => { statusEl.textContent = 'CAM ERROR'; console.error(err); });
+</script>
+</body>
+</html>
